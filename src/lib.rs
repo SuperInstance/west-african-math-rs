@@ -58,8 +58,15 @@ pub struct GriotStory {
 }
 
 impl GriotStory {
-    fn new(embedding: &[f64], dim: usize, timestamp: f64, teller_id: u32,
-           decay_rate: f64, parent_id: u32, id: u32) -> Self {
+    fn new(
+        embedding: &[f64],
+        dim: usize,
+        timestamp: f64,
+        teller_id: u32,
+        decay_rate: f64,
+        parent_id: u32,
+        id: u32,
+    ) -> Self {
         let mut emb = [0.0f64; WAM_MAX_DIM];
         let copy = dim.min(WAM_MAX_DIM);
         emb[..copy].copy_from_slice(&embedding[..copy]);
@@ -95,16 +102,24 @@ impl GriotMemory {
     }
 
     /// Tell (store) a new story.
-    pub fn tell(&mut self, embedding: &[f64], dim: usize, timestamp: f64,
-                teller_id: u32, decay_rate: f64, parent_id: u32) -> u32 {
+    pub fn tell(
+        &mut self,
+        embedding: &[f64],
+        dim: usize,
+        timestamp: f64,
+        teller_id: u32,
+        decay_rate: f64,
+        parent_id: u32,
+    ) -> u32 {
         if self.stories.len() >= WAM_MAX_STORIES {
             return 0;
         }
         let id = self.next_id;
         self.next_id += 1;
 
-        let story = GriotStory::new(embedding, dim, timestamp, teller_id,
-                                     decay_rate, parent_id, id);
+        let story = GriotStory::new(
+            embedding, dim, timestamp, teller_id, decay_rate, parent_id, id,
+        );
         let parent = story.parent_id;
 
         // Register as child of parent
@@ -121,9 +136,17 @@ impl GriotMemory {
     }
 
     /// Tell a story derived from a parent, inheriting the parent's decay rate.
-    pub fn tell_derived(&mut self, parent_id: u32, embedding: &[f64],
-                        dim: usize, timestamp: f64, teller_id: u32) -> u32 {
-        let decay = self.stories.iter()
+    pub fn tell_derived(
+        &mut self,
+        parent_id: u32,
+        embedding: &[f64],
+        dim: usize,
+        timestamp: f64,
+        teller_id: u32,
+    ) -> u32 {
+        let decay = self
+            .stories
+            .iter()
             .find(|s| s.id == parent_id)
             .map(|s| s.decay_rate)
             .unwrap_or(0.1);
@@ -132,7 +155,9 @@ impl GriotMemory {
 
     /// Recall the top-k stories closest to a query embedding (k-nearest neighbors).
     pub fn recall(&self, query: &[f64], dim: usize, k: usize) -> Vec<u32> {
-        let mut pairs: Vec<(f64, usize)> = self.stories.iter()
+        let mut pairs: Vec<(f64, usize)> = self
+            .stories
+            .iter()
             .enumerate()
             .filter(|(_, s)| s.weight >= 0.01)
             .map(|(i, s)| (vec_dist(&s.embedding, query, dim), i))
@@ -186,8 +211,11 @@ impl GriotMemory {
                 if assigned[j] || self.stories[j].weight < 0.01 {
                     continue;
                 }
-                let d = vec_dist(&self.stories[i].embedding,
-                                 &self.stories[j].embedding, WAM_MAX_DIM);
+                let d = vec_dist(
+                    &self.stories[i].embedding,
+                    &self.stories[j].embedding,
+                    WAM_MAX_DIM,
+                );
                 if d < threshold {
                     assigned[j] = true;
                 }
@@ -204,9 +232,7 @@ impl GriotMemory {
         }
 
         // Filter active stories
-        let active: Vec<usize> = (0..n)
-            .filter(|&i| self.stories[i].weight >= 0.01)
-            .collect();
+        let active: Vec<usize> = (0..n).filter(|&i| self.stories[i].weight >= 0.01).collect();
         let m = active.len();
         if m == 0 {
             return Vec::new();
@@ -218,12 +244,23 @@ impl GriotMemory {
             for aj in (ai + 1)..m {
                 let i = active[ai];
                 let j = active[aj];
-                let d = vec_dist(&self.stories[i].embedding,
-                                 &self.stories[j].embedding, WAM_MAX_DIM);
-                edges.push(Edge { dist: d, a: ai, b: aj });
+                let d = vec_dist(
+                    &self.stories[i].embedding,
+                    &self.stories[j].embedding,
+                    WAM_MAX_DIM,
+                );
+                edges.push(Edge {
+                    dist: d,
+                    a: ai,
+                    b: aj,
+                });
             }
         }
-        edges.sort_by(|a, b| a.dist.partial_cmp(&b.dist).unwrap_or(std::cmp::Ordering::Equal));
+        edges.sort_by(|a, b| {
+            a.dist
+                .partial_cmp(&b.dist)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
 
         // Union-Find
         let mut parent: Vec<usize> = (0..m).collect();
@@ -241,8 +278,15 @@ impl GriotMemory {
 
         let mut points = Vec::new();
         for i in 0..m {
-            let d = if death_time[i] < 0.0 { f64::INFINITY } else { death_time[i] };
-            points.push(PersistencePoint { birth: 0.0, death: d });
+            let d = if death_time[i] < 0.0 {
+                f64::INFINITY
+            } else {
+                death_time[i]
+            };
+            points.push(PersistencePoint {
+                birth: 0.0,
+                death: d,
+            });
         }
         points
     }
@@ -391,12 +435,19 @@ pub fn fnv1a_f64(data: &[f64]) -> u64 {
 
 impl AdinkraSpace {
     pub fn new() -> Self {
-        AdinkraSpace { glyphs: Vec::with_capacity(WAM_MAX_GLYPHS) }
+        AdinkraSpace {
+            glyphs: Vec::with_capacity(WAM_MAX_GLYPHS),
+        }
     }
 
     /// Encode a concept vector (with optional cultural context) into an Adinkra glyph.
-    pub fn encode(&mut self, concept: &[f64], dim: usize,
-                  cultural_context: Option<&[f64]>, ctx_dim: usize) -> AdinkraGlyph {
+    pub fn encode(
+        &mut self,
+        concept: &[f64],
+        dim: usize,
+        cultural_context: Option<&[f64]>,
+        ctx_dim: usize,
+    ) -> AdinkraGlyph {
         let dim = dim.min(WAM_MAX_DIM);
         let mut hash = fnv1a_f64(&concept[..dim]);
 
@@ -418,7 +469,9 @@ impl AdinkraSpace {
         }
 
         for i in 0..num_symbols.saturating_sub(1) {
-            ops.push(GlyphComposeOp::from_u8(((hash >> (i * 3 + 7)) & 0xFF) as u8));
+            ops.push(GlyphComposeOp::from_u8(
+                ((hash >> (i * 3 + 7)) & 0xFF) as u8,
+            ));
         }
 
         let cultural_weight = cultural_context.map_or(0.0, |ctx| {
@@ -455,9 +508,13 @@ impl AdinkraSpace {
     }
 
     /// Cultural recoverability: how well a glyph can be decoded given cultural context.
-    pub fn cultural_recoverability(&self, glyph: &AdinkraGlyph,
-                                   original: &[f64], cultural_context: Option<&[f64]>,
-                                   dim: usize) -> f64 {
+    pub fn cultural_recoverability(
+        &self,
+        glyph: &AdinkraGlyph,
+        original: &[f64],
+        cultural_context: Option<&[f64]>,
+        dim: usize,
+    ) -> f64 {
         let decoded = self.decode(glyph, dim);
         let dim = dim.min(WAM_MAX_DIM);
 
@@ -536,8 +593,7 @@ impl PalaverSession {
     }
 
     /// Add a participant with a position, weight, and stubbornness.
-    pub fn propose(&mut self, position: &[f64], dim: usize,
-                   weight: f64, stubbornness: f64) -> u32 {
+    pub fn propose(&mut self, position: &[f64], dim: usize, weight: f64, stubbornness: f64) -> u32 {
         if self.participants.len() >= WAM_MAX_PARTICIPANTS {
             return 0;
         }
@@ -692,12 +748,16 @@ impl PalaverSession {
             mean[j] /= n as f64;
         }
 
-        let variance: f64 = self.participants.iter().flat_map(|p| {
-            (0..d).map(move |j| {
-                let diff = p.position[j] - mean[j];
-                diff * diff
+        let variance: f64 = self
+            .participants
+            .iter()
+            .flat_map(|p| {
+                (0..d).map(move |j| {
+                    let diff = p.position[j] - mean[j];
+                    diff * diff
+                })
             })
-        }).sum();
+            .sum();
         let variance = variance / (n as f64 * d as f64);
         1.0 / (1.0 + variance)
     }
@@ -893,9 +953,11 @@ impl YorubaNumeration {
             } else if digit == 1 {
                 parts.push(format!("{} ogún", Self::digit_name(digit)));
             } else {
-                parts.push(format!("{} {}",
+                parts.push(format!(
+                    "{} {}",
                     Self::digit_name(digit),
-                    Self::place_name(place_value)));
+                    Self::place_name(place_value)
+                ));
             }
         }
         parts.reverse();
@@ -1077,7 +1139,11 @@ impl OwareBoard {
 
     /// Get the owner of a pit (0 for player 0, 1 for player 1).
     pub fn pit_owner(pit: usize) -> usize {
-        if pit < 6 { 0 } else { 1 }
+        if pit < 6 {
+            0
+        } else {
+            1
+        }
     }
 
     /// Get the opposite pit index.
@@ -1114,7 +1180,9 @@ impl OwareBoard {
         }
 
         // Capture: if last seed lands in opponent's pit with 2 or 3 seeds
-        if Self::pit_owner(current) != self.turn && (self.pits[current] == 2 || self.pits[current] == 3) {
+        if Self::pit_owner(current) != self.turn
+            && (self.pits[current] == 2 || self.pits[current] == 3)
+        {
             let mut captured = self.pits[current];
             self.pits[current] = 0;
 
@@ -1430,10 +1498,7 @@ impl GeometricConcept {
                 for y in 0..self.complexity {
                     for x in 0..(self.complexity * 2) {
                         if (x + y) % 3 != 0 {
-                            points.push([
-                                x as f64 * self.scale,
-                                y as f64 * self.scale,
-                            ]);
+                            points.push([x as f64 * self.scale, y as f64 * self.scale]);
                         }
                     }
                 }
@@ -1443,10 +1508,7 @@ impl GeometricConcept {
                 for y in 0..self.complexity {
                     for x in 0..self.complexity {
                         if (x + y) % 2 == 0 {
-                            points.push([
-                                x as f64 * self.scale,
-                                y as f64 * self.scale,
-                            ]);
+                            points.push([x as f64 * self.scale, y as f64 * self.scale]);
                         }
                     }
                 }
@@ -2145,7 +2207,8 @@ mod tests {
         // 1 -> 0 double 24 (odd) -> add 24
         // result = 3 + 12 + 24 = 39
         assert_eq!(3, steps.len());
-        let result: u64 = steps.iter()
+        let result: u64 = steps
+            .iter()
             .filter(|(_, _, odd)| *odd)
             .map(|(_, doubled, _)| *doubled)
             .sum();
@@ -2155,7 +2218,9 @@ mod tests {
     #[test]
     fn test_ethiopian_multiplication_safe() {
         assert_eq!(Some(42), EthiopianMultiplication::multiply_safe(6, 7));
-        assert!(EthiopianMultiplication::multiply_safe(1_000_000_000_000, 1_000_000_000_000).is_none());
+        assert!(
+            EthiopianMultiplication::multiply_safe(1_000_000_000_000, 1_000_000_000_000).is_none()
+        );
     }
 
     #[test]
@@ -2165,7 +2230,9 @@ mod tests {
                 assert_eq!(
                     EthiopianMultiplication::multiply(a, b),
                     EthiopianMultiplication::multiply(b, a),
-                    "commutativity failed for {}x{}", a, b
+                    "commutativity failed for {}x{}",
+                    a,
+                    b
                 );
             }
         }
@@ -2191,11 +2258,11 @@ mod tests {
             assert_eq!(
                 FibonacciSequence::nth(n),
                 FibonacciSequence::nth_fast(n),
-                "nth vs nth_fast differ at n={}", n
+                "nth vs nth_fast differ at n={}",
+                n
             );
         }
     }
-
 
     #[test]
     fn test_fibonacci_first_n() {
@@ -2240,8 +2307,7 @@ mod tests {
 
     #[test]
     fn test_geometric_kente() {
-        let gc = GeometricConcept::new(GeometricPattern::Kente)
-            .with_complexity(5);
+        let gc = GeometricConcept::new(GeometricPattern::Kente).with_complexity(5);
         let coords = gc.generate_coordinates();
         assert!(!coords.is_empty());
     }
@@ -2257,16 +2323,14 @@ mod tests {
 
     #[test]
     fn test_geometric_spiral() {
-        let gc = GeometricConcept::new(GeometricPattern::Spiral)
-            .with_rotation(1.57);
+        let gc = GeometricConcept::new(GeometricPattern::Spiral).with_rotation(1.57);
         let coords = gc.generate_coordinates();
         assert!(!coords.is_empty());
     }
 
     #[test]
     fn test_geometric_symmetry() {
-        let gc = GeometricConcept::new(GeometricPattern::Circular)
-            .with_symmetry(4);
+        let gc = GeometricConcept::new(GeometricPattern::Circular).with_symmetry(4);
         let coords = gc.generate_coordinates();
         assert!(!coords.is_empty());
     }
@@ -2274,10 +2338,22 @@ mod tests {
     #[test]
     fn test_geometric_pattern_all() {
         use GeometricPattern::*;
-        for pattern in &[Mudcloth, Kente, Ndebele, Circular, Spiral, DiamondGrid, Chevron, Interlace] {
+        for pattern in &[
+            Mudcloth,
+            Kente,
+            Ndebele,
+            Circular,
+            Spiral,
+            DiamondGrid,
+            Chevron,
+            Interlace,
+        ] {
             let gc = GeometricConcept::new(*pattern).with_complexity(2);
-            assert!(!gc.generate_coordinates().is_empty(),
-                    "{:?} should generate coordinates", pattern);
+            assert!(
+                !gc.generate_coordinates().is_empty(),
+                "{:?} should generate coordinates",
+                pattern
+            );
         }
     }
 
@@ -2297,8 +2373,7 @@ mod tests {
 
     #[test]
     fn test_geometric_interlace() {
-        let gc = GeometricConcept::new(GeometricPattern::Interlace)
-            .with_complexity(3);
+        let gc = GeometricConcept::new(GeometricPattern::Interlace).with_complexity(3);
         let coords = gc.generate_coordinates();
         assert!(!coords.is_empty());
     }

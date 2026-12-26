@@ -3,22 +3,22 @@
 //! A trilogy of computational models inspired by West African intellectual
 //! traditions:
 //!
-//! - **Griot** — Active Persistent Homology of Memory (oral history as a
-//!   living, decaying, clustering process)
-//! - **Adinkra** — Context-Dependent Symbolic Compression (geometric symbols
-//!   encoding abstract concepts, lossy in Shannon sense but recoverable
-//!   through shared cultural context)
-//! - **Palaver** — Sheaf H⁰ Consensus Dialogue (deliberative consensus-building
-//!   modelled as sheaf cohomology)
+//! - **Griot** — a store of story vectors with exponential decay and
+//!   single-linkage clustering
+//! - **Adinkra** — a glyph derived from a hash of a vector. The vector cannot
+//!   be recovered from it
+//! - **Palaver** — weighted averaging of positions until they agree
 //!
 //! Also includes classical West African mathematical concepts:
 //! - `IshangoBone` — tally mark encoding and prime factorization
-//! - `YorubaNumeration` — base-20 number system operations
-//! - `MandeMeasurement` — traditional Mande measurement conversions
-//! - `OwareBoard` — mancala game as computational model
+//! - `YorubaNumeration` — base-20 digits (no Yoruba number words)
+//! - `MandeMeasurement` — conversions with approximate, unsourced values
+//! - `OwareBoard` — the Oware (Abapa) mancala game
 //! - `EthiopianMultiplication` — ancient peasant multiplication algorithm
 //! - `FibonacciSequence` — Ethiopian interpretation
 //! - `GeometricConcept` — generalized traditional geometric patterns
+
+#![allow(clippy::needless_range_loop)] // fixed-size vectors indexed by dimension
 
 // ============================================================================
 // Common constants
@@ -101,7 +101,10 @@ impl GriotMemory {
         }
     }
 
-    /// Tell (store) a new story.
+    /// Tell (store) a new story. Returns its id, or 0 if it was not stored:
+    /// the memory is full, the embedding is shorter than `dim` or not finite,
+    /// the time is not finite, the decay rate is negative or not finite, or
+    /// there is no story `parent_id` (0 means no parent).
     pub fn tell(
         &mut self,
         embedding: &[f64],
@@ -111,24 +114,23 @@ impl GriotMemory {
         decay_rate: f64,
         parent_id: u32,
     ) -> u32 {
-        if self.stories.len() >= WAM_MAX_STORIES {
+        let used = embedding.get(..dim.min(WAM_MAX_DIM));
+        let valid = used.is_some_and(|e| e.iter().all(|x| x.is_finite()))
+            && timestamp.is_finite()
+            && decay_rate.is_finite()
+            && decay_rate >= 0.0;
+        let parent_known = parent_id == 0 || self.stories.iter().any(|s| s.id == parent_id);
+        if !valid || !parent_known || self.stories.len() >= WAM_MAX_STORIES {
             return 0;
         }
         let id = self.next_id;
-        self.next_id += 1;
+        self.next_id = self.next_id.saturating_add(1);
 
         let story = GriotStory::new(
             embedding, dim, timestamp, teller_id, decay_rate, parent_id, id,
         );
-        let parent = story.parent_id;
-
-        // Register as child of parent
-        if parent != 0 {
-            if let Some(p) = self.stories.iter_mut().find(|s| s.id == parent) {
-                if p.children.len() < WAM_MAX_CHILDREN {
-                    p.children.push(id);
-                }
-            }
+        if let Some(p) = self.stories.iter_mut().find(|s| s.id == parent_id) {
+            p.children.push(id);
         }
 
         self.stories.push(story);
@@ -153,8 +155,13 @@ impl GriotMemory {
         self.tell(embedding, dim, timestamp, teller_id, decay, parent_id)
     }
 
-    /// Recall the top-k stories closest to a query embedding (k-nearest neighbors).
+    /// Recall the top-k stories closest to a query embedding (k-nearest
+    /// neighbors). Empty if the query is shorter than `dim` or not finite.
     pub fn recall(&self, query: &[f64], dim: usize, k: usize) -> Vec<u32> {
+        let used = query.get(..dim.min(WAM_MAX_DIM));
+        if !used.is_some_and(|q| q.iter().all(|x| x.is_finite())) {
+            return Vec::new();
+        }
         let mut pairs: Vec<(f64, usize)> = self
             .stories
             .iter()
@@ -169,8 +176,11 @@ impl GriotMemory {
 
     /// Apply exponential decay to all stories based on current time.
     pub fn decay(&mut self, current_time: f64) {
+        if !current_time.is_finite() {
+            return;
+        }
         for s in &mut self.stories {
-            let age = current_time - s.timestamp;
+            let age = (current_time - s.timestamp).max(0.0);
             s.weight = (-s.decay_rate * age).exp();
         }
     }
@@ -179,7 +189,8 @@ impl GriotMemory {
     pub fn genealogy(&self, story_id: u32) -> Vec<u32> {
         let mut ancestors = Vec::new();
         let mut current = story_id;
-        while current != 0 {
+        // Parents set by hand could form a loop: stop at the story count.
+        while current != 0 && ancestors.len() < self.stories.len() {
             let found = self.stories.iter().find(|s| s.id == current);
             match found {
                 Some(s) => {
@@ -324,8 +335,11 @@ fn vec_dist(a: &[f64; WAM_MAX_DIM], b: &[f64], dim: usize) -> f64 {
     s.sqrt()
 }
 
-/// Euclidean distance between two slices.
+/// Euclidean distance between two slices, NaN if their lengths differ.
 pub fn euclidean_distance(a: &[f64], b: &[f64]) -> f64 {
+    if a.len() != b.len() {
+        return f64::NAN;
+    }
     let n = a.len().min(b.len());
     let mut s = 0.0;
     for i in 0..n {
@@ -414,7 +428,8 @@ pub struct AdinkraGlyph {
     pub cultural_weight: f64,
 }
 
-/// The Adinkra space, storing all glyphs.
+/// The Adinkra space, storing all glyphs. A glyph is made from a hash: it
+/// identifies a vector and does not encode it.
 #[derive(Debug, Clone)]
 pub struct AdinkraSpace {
     pub glyphs: Vec<AdinkraGlyph>,
@@ -426,11 +441,17 @@ pub fn fnv1a_f64(data: &[f64]) -> u64 {
     for &val in data {
         let bits: u64 = val.to_bits();
         for b in 0..8 {
-            h ^= ((bits >> (b * 8)) & 0xFF) as u64;
+            h ^= (bits >> (b * 8)) & 0xFF;
             h = h.wrapping_mul(1099511628211);
         }
     }
     h
+}
+
+impl Default for AdinkraSpace {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl AdinkraSpace {
@@ -440,16 +461,27 @@ impl AdinkraSpace {
         }
     }
 
-    /// Encode a concept vector (with optional cultural context) into an Adinkra glyph.
+    /// Make a glyph from a concept vector and an optional cultural context.
+    ///
+    /// `None` if a slice is shorter than its dimension or holds a value that
+    /// is not finite, or if the space already has [`WAM_MAX_GLYPHS`] glyphs.
     pub fn encode(
         &mut self,
         concept: &[f64],
         dim: usize,
         cultural_context: Option<&[f64]>,
         ctx_dim: usize,
-    ) -> AdinkraGlyph {
+    ) -> Option<AdinkraGlyph> {
+        let finite = |v: &[f64]| v.iter().all(|x| x.is_finite());
         let dim = dim.min(WAM_MAX_DIM);
-        let mut hash = fnv1a_f64(&concept[..dim]);
+        let concept = concept.get(..dim).filter(|c| finite(c))?;
+        if let Some(ctx) = cultural_context {
+            ctx.get(..ctx_dim.min(WAM_MAX_DIM)).filter(|c| finite(c))?;
+        }
+        if self.glyphs.len() >= WAM_MAX_GLYPHS {
+            return None;
+        }
+        let mut hash = fnv1a_f64(concept);
 
         if let Some(ctx) = cultural_context {
             let ctx_dim = ctx_dim.min(WAM_MAX_DIM);
@@ -487,51 +519,28 @@ impl AdinkraSpace {
             cultural_weight,
         };
 
-        if self.glyphs.len() < WAM_MAX_GLYPHS {
-            self.glyphs.push(glyph.clone());
-        }
-
-        glyph
+        self.glyphs.push(glyph.clone());
+        Some(glyph)
     }
 
-    /// Decode a glyph back into a concept vector (lossy reconstruction).
+    /// Numbers in -1..=1 derived from the glyph, at most [`WAM_MAX_DIM`] of
+    /// them. They are not the vector that was encoded.
     pub fn decode(&self, glyph: &AdinkraGlyph, dim: usize) -> Vec<f64> {
-        let mut out = vec![0.0f64; dim];
-        for i in 0..dim {
-            let sym_idx = i % glyph.symbols.len().max(1);
-            let param_idx = (i / glyph.symbols.len().max(1)) % 2;
-            let base = glyph.symbols[sym_idx].params[0][param_idx];
-            let hash_contrib = ((glyph.hash >> (i * 5)) & 0x1F) as f64 / 31.0;
-            out[i] = (base * 0.6 + hash_contrib * 0.4) * 2.0 - 1.0;
-        }
-        out
+        let count = glyph.symbols.len().max(1);
+        (0..dim.min(WAM_MAX_DIM))
+            .map(|i| {
+                let base = glyph
+                    .symbols
+                    .get(i % count)
+                    .and_then(|s| s.params.first())
+                    .map_or(0.0, |p| p[(i / count) % 2]);
+                let hash_contrib = ((glyph.hash >> ((i * 5) % 64)) & 0x1F) as f64 / 31.0;
+                (base * 0.6 + hash_contrib * 0.4) * 2.0 - 1.0
+            })
+            .collect()
     }
 
-    /// Cultural recoverability: how well a glyph can be decoded given cultural context.
-    pub fn cultural_recoverability(
-        &self,
-        glyph: &AdinkraGlyph,
-        original: &[f64],
-        cultural_context: Option<&[f64]>,
-        dim: usize,
-    ) -> f64 {
-        let decoded = self.decode(glyph, dim);
-        let dim = dim.min(WAM_MAX_DIM);
-
-        let dot: f64 = (0..dim).map(|i| original[i] * decoded[i]).sum();
-        let norm_a: f64 = (0..dim).map(|i| original[i] * original[i]).sum();
-        let norm_b: f64 = (0..dim).map(|i| decoded[i] * decoded[i]).sum();
-        let base_sim = if norm_a > 0.0 && norm_b > 0.0 {
-            (dot / (norm_a.sqrt() * norm_b.sqrt())).max(0.0)
-        } else {
-            0.0
-        };
-
-        let boost = glyph.cultural_weight * 0.5;
-        (base_sim + boost).min(1.0)
-    }
-
-    /// Shannon compression ratio: glyph size / original size.
+    /// Glyph size / original size. The glyph cannot be decompressed.
     pub fn shannon_compression(&self, glyph: &AdinkraGlyph, original_bytes: usize) -> f64 {
         if original_bytes == 0 {
             return 0.0;
@@ -581,7 +590,7 @@ impl PalaverSession {
     /// Create a new palaver session around a topic.
     pub fn new(topic: &[f64], dim: usize, tolerance: f64, max_iterations: usize) -> Self {
         let mut t = [0.0f64; WAM_MAX_DIM];
-        let d = dim.min(WAM_MAX_DIM);
+        let d = dim.min(WAM_MAX_DIM).min(topic.len());
         t[..d].copy_from_slice(&topic[..d]);
         PalaverSession {
             participants: Vec::with_capacity(WAM_MAX_PARTICIPANTS),
@@ -592,13 +601,22 @@ impl PalaverSession {
         }
     }
 
-    /// Add a participant with a position, weight, and stubbornness.
+    /// Add a participant with a position, weight, and stubbornness. Returns 0
+    /// if not added: the session is full, the position is short or not finite,
+    /// the weight is negative or not finite, or the stubbornness is NaN.
     pub fn propose(&mut self, position: &[f64], dim: usize, weight: f64, stubbornness: f64) -> u32 {
         if self.participants.len() >= WAM_MAX_PARTICIPANTS {
             return 0;
         }
         let mut pos = [0.0f64; WAM_MAX_DIM];
         let d = dim.min(WAM_MAX_DIM);
+        let used = position.get(..d);
+        if !used.is_some_and(|p| p.iter().all(|x| x.is_finite()))
+            || !(weight.is_finite() && weight >= 0.0)
+            || stubbornness.is_nan()
+        {
+            return 0;
+        }
         pos[..d].copy_from_slice(&position[..d]);
         let id = self.participants.len() as u32 + 1;
         let stubborn = stubbornness.clamp(0.0, 1.0);
@@ -611,12 +629,28 @@ impl PalaverSession {
         id
     }
 
-    /// Perform one deliberation step. Returns true if converged.
-    pub fn deliberate(&mut self) -> bool {
-        if self.participants.is_empty() {
-            return true;
-        }
+    /// Do all participants agree: in every coordinate, are the highest and
+    /// lowest positions within `tolerance`? False with nobody or no dimension.
+    fn agreed(&self) -> bool {
+        let d = self.topic_dim.min(WAM_MAX_DIM);
+        !self.participants.is_empty()
+            && d > 0
+            && (0..d).all(|j| {
+                let column = self.participants.iter().map(|p| p.position[j]);
+                let low = column.clone().fold(f64::INFINITY, f64::min);
+                let high = column.fold(f64::NEG_INFINITY, f64::max);
+                high - low <= self.tolerance
+            })
+    }
 
+    /// Perform one deliberation step. Returns true if everyone now agrees.
+    pub fn deliberate(&mut self) -> bool {
+        self.step();
+        self.agreed()
+    }
+
+    /// One step towards the centre. Returns false if nobody moved.
+    fn step(&mut self) -> bool {
         // Compute weighted centroid
         let d = self.topic_dim.min(WAM_MAX_DIM);
         let mut centroid = [0.0f64; WAM_MAX_DIM];
@@ -630,41 +664,44 @@ impl PalaverSession {
             total_weight += w;
         }
 
-        if total_weight > 0.0 {
-            for j in 0..d {
-                centroid[j] /= total_weight;
-            }
+        if total_weight <= 0.0 {
+            return false;
+        }
+        for j in 0..d {
+            centroid[j] /= total_weight;
         }
 
         // Move participants toward centroid
-        let mut max_shift = 0.0f64;
+        let mut moved = false;
         for p in &mut self.participants {
             let flexibility = 1.0 - p.stubbornness;
             for j in 0..d {
                 let delta = centroid[j] - p.position[j];
-                let shift = delta * flexibility * 0.5;
-                p.position[j] += shift;
-                let ad = shift.abs();
-                if ad > max_shift {
-                    max_shift = ad;
-                }
+                let next = p.position[j] + delta * flexibility * 0.5;
+                moved |= next != p.position[j];
+                p.position[j] = next;
             }
         }
-
-        max_shift < self.tolerance
+        moved
     }
 
-    /// Run deliberation to convergence (up to max_iterations). Returns true if converged.
+    /// Deliberate until everyone agrees. False if that has not happened after
+    /// `max_iterations` steps (at most 100_000 are run) or nobody moves.
     pub fn converge(&mut self) -> bool {
-        for _ in 0..self.max_iterations {
-            if self.deliberate() {
+        for _ in 0..self.max_iterations.min(100_000) {
+            let moved = self.step();
+            if self.agreed() {
                 return true;
+            }
+            if !moved {
+                break;
             }
         }
         false
     }
 
-    /// Get the consensus (weighted centroid of all participants).
+    /// The weighted centroid of all participants, whether or not they agree.
+    /// Empty if the total weight is zero.
     pub fn consensus(&self) -> Vec<f64> {
         let d = self.topic_dim.min(WAM_MAX_DIM);
         let mut consensus_out = vec![0.0f64; d];
@@ -677,10 +714,11 @@ impl PalaverSession {
             total_w += p.weight;
         }
 
-        if total_w > 0.0 {
-            for j in 0..d {
-                consensus_out[j] /= total_w;
-            }
+        if total_w <= 0.0 {
+            return Vec::new();
+        }
+        for j in 0..d {
+            consensus_out[j] /= total_w;
         }
 
         consensus_out
@@ -730,13 +768,14 @@ impl PalaverSession {
         s.sqrt()
     }
 
-    /// Quality metric: 1 - normalized variance (1 = perfect agreement).
+    /// 1 / (1 + variance): 1 is perfect agreement. NaN with no participants
+    /// or no dimension.
     pub fn quality(&self) -> f64 {
         let n = self.participants.len();
-        if n < 2 {
-            return 1.0;
-        }
         let d = self.topic_dim.min(WAM_MAX_DIM);
+        if n == 0 || d == 0 {
+            return f64::NAN;
+        }
 
         let mut mean = [0.0f64; WAM_MAX_DIM];
         for p in &self.participants {
@@ -829,14 +868,14 @@ impl IshangoBone {
         result
     }
 
-    /// Decode tally groups back to a number.
-    pub fn tally_decode(groups: &[u64]) -> u64 {
-        groups.iter().sum()
+    /// Decode tally groups back to a number, `None` if it does not fit.
+    pub fn tally_decode(groups: &[u64]) -> Option<u64> {
+        groups.iter().try_fold(0u64, |a, &g| a.checked_add(g))
     }
 
     /// Count tally marks needed to represent n.
     pub fn tally_count(n: u64) -> u64 {
-        Self::tally_encode(n).iter().sum()
+        Self::tally_encode(n).iter().sum::<u64>()
     }
 
     /// Primitive prime factorization, returning (prime, exponent) pairs.
@@ -850,7 +889,7 @@ impl IshangoBone {
 
         // Handle 2
         let mut exp = 0;
-        while m % 2 == 0 {
+        while m.is_multiple_of(2) {
             m /= 2;
             exp += 1;
         }
@@ -860,9 +899,9 @@ impl IshangoBone {
 
         // Handle odd factors
         let mut f = 3u64;
-        while f * f <= m {
+        while f <= m / f {
             exp = 0;
-            while m % f == 0 {
+            while m.is_multiple_of(f) {
                 m /= f;
                 exp += 1;
             }
@@ -887,12 +926,12 @@ impl IshangoBone {
         if n == 2 {
             return true;
         }
-        if n % 2 == 0 {
+        if n.is_multiple_of(2) {
             return false;
         }
         let mut f = 3u64;
-        while f * f <= n {
-            if n % f == 0 {
+        while f <= n / f {
+            if n.is_multiple_of(f) {
                 return false;
             }
             f += 2;
@@ -905,8 +944,8 @@ impl IshangoBone {
 // 5. YORUBA NUMERATION — Base-20 number system operations
 // ============================================================================
 
-/// Yoruba numeration is a base-20 (vigesimal) system with unique structural
-/// properties, including subtraction-based construction for certain numbers.
+/// Yoruba numeration is a base-20 (vigesimal) system. This handles the digits
+/// only: it does not form Yoruba number words.
 #[derive(Debug, Clone)]
 pub struct YorubaNumeration;
 
@@ -926,102 +965,42 @@ impl YorubaNumeration {
         digits
     }
 
-    /// Convert from Yoruba base-20 digits (least significant first) back to decimal.
-    pub fn from_base20(digits: &[u8]) -> u64 {
-        let mut result: u64 = 0;
-        for &d in digits.iter().rev() {
-            result = result * 20 + d as u64;
-        }
-        result
-    }
-
-    /// Yoruba-style additive representation of a number.
-    /// Returns a human-readable string in the Yoruba style.
-    pub fn yoruba_string(n: u64) -> String {
-        if n == 0 {
-            return "òdò".to_string();
-        }
-        let base20 = Self::to_base20(n);
-        let mut parts: Vec<String> = Vec::new();
-        for (i, &digit) in base20.iter().enumerate() {
-            if digit == 0 {
-                continue;
+    /// Convert base-20 digits (least significant first) to a number. `None`
+    /// if a digit is 20 or more or the number does not fit.
+    pub fn from_base20(digits: &[u8]) -> Option<u64> {
+        digits.iter().rev().try_fold(0u64, |n, &d| {
+            if d >= 20 {
+                return None;
             }
-            let place_value = 20u64.pow(i as u32);
-            if place_value == 1 {
-                parts.push(Self::digit_name(digit).to_string());
-            } else if digit == 1 {
-                parts.push(format!("{} ogún", Self::digit_name(digit)));
-            } else {
-                parts.push(format!(
-                    "{} {}",
-                    Self::digit_name(digit),
-                    Self::place_name(place_value)
-                ));
-            }
-        }
-        parts.reverse();
-        parts.join(" ")
+            n.checked_mul(20)?.checked_add(u64::from(d))
+        })
     }
 
-    fn digit_name(d: u8) -> &'static str {
-        match d {
-            1 => "oókan",
-            2 => "eéjì",
-            3 => "ẹéta",
-            4 => "ẹérin",
-            5 => "àrún",
-            6 => "ẹẹ̀fa",
-            7 => "ẹéje",
-            8 => "ẹéjò",
-            9 => "ẹésàn",
-            10 => "ẹéwà",
-            11 => "oókànlá",
-            12 => "eéjìlá",
-            13 => "ẹétàlá",
-            14 => "ẹérinlá",
-            15 => "àádóogún",
-            16 => "ẹẹ̀rìndílógún",
-            17 => "ẹétìdílógún",
-            18 => "ẹéjìdílógún",
-            19 => "oókàndílógún",
-            _ => "unknown",
+    /// Add two numbers in base-20 representation. `None` if a digit is 20 or
+    /// more.
+    pub fn base20_add(a: &[u8], b: &[u8]) -> Option<Vec<u8>> {
+        if a.iter().chain(b).any(|&d| d >= 20) {
+            return None;
         }
-    }
-
-    fn place_name(v: u64) -> &'static str {
-        match v {
-            20 => "ogún",
-            400 => "ọ̀ọ́dún",
-            8000 => "ẹ̀gbẹ̀ẹ́wá",
-            160000 => "ọ̀kẹ́",
-            _ => "igba",
-        }
-    }
-
-    /// Add two numbers in base-20 representation.
-    pub fn base20_add(a: &[u8], b: &[u8]) -> Vec<u8> {
         let max_len = a.len().max(b.len());
         let mut result = Vec::with_capacity(max_len + 1);
-        let mut carry: u8 = 0;
+        let mut carry = 0;
         for i in 0..max_len {
-            let da = if i < a.len() { a[i] } else { 0 };
-            let db = if i < b.len() { b[i] } else { 0 };
-            let sum = da as u16 + db as u16 + carry as u16;
-            result.push((sum % 20) as u8);
-            carry = (sum / 20) as u8;
+            let sum = a.get(i).unwrap_or(&0) + b.get(i).unwrap_or(&0) + carry;
+            result.push(sum % 20);
+            carry = sum / 20;
         }
         if carry > 0 {
             result.push(carry);
         }
-        result
+        Some(result)
     }
 
-    /// Multiply two numbers in base-20 representation.
-    pub fn base20_mul(a: &[u8], b: &[u8]) -> Vec<u8> {
-        let a_val = Self::from_base20(a);
-        let b_val = Self::from_base20(b);
-        Self::to_base20(a_val * b_val)
+    /// Multiply two numbers in base-20 representation. `None` if a digit is
+    /// 20 or more or the product does not fit in 64 bits.
+    pub fn base20_mul(a: &[u8], b: &[u8]) -> Option<Vec<u8>> {
+        let product = Self::from_base20(a)?.checked_mul(Self::from_base20(b)?)?;
+        Some(Self::to_base20(product))
     }
 }
 
@@ -1116,6 +1095,12 @@ pub struct OwareBoard {
     pub game_over: bool,
 }
 
+impl Default for OwareBoard {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl OwareBoard {
     /// Create a new Oware board with 4 seeds in each pit.
     pub fn new() -> Self {
@@ -1127,7 +1112,8 @@ impl OwareBoard {
         }
     }
 
-    /// Create a board with a custom initial layout.
+    /// Create a board with a custom initial layout. Sowing is refused if it
+    /// holds more than 255 seeds.
     pub fn from_pits(pits: [u8; 12]) -> Self {
         OwareBoard {
             pits,
@@ -1146,83 +1132,93 @@ impl OwareBoard {
         }
     }
 
-    /// Get the opposite pit index.
-    pub fn opposite_pit(pit: usize) -> usize {
-        11 - pit
+    /// The pit across the board, `None` if there is no such pit.
+    pub fn opposite_pit(pit: usize) -> Option<usize> {
+        11usize.checked_sub(pit)
     }
 
     /// Check if a pit belongs to the current player.
     pub fn is_own_pit(&self, pit: usize) -> bool {
-        Self::pit_owner(pit) == self.turn
+        pit < 12 && Self::pit_owner(pit) == self.turn
     }
 
-    /// Sow seeds from a pit. Returns the last pit sown into, or None if invalid.
-    pub fn sow(&mut self, pit: usize) -> Option<usize> {
-        if self.game_over {
-            return None;
-        }
-        if !self.is_own_pit(pit) {
-            return None;
-        }
-        let mut seeds = self.pits[pit];
-        if seeds == 0 {
-            return None;
-        }
-        self.pits[pit] = 0;
-
+    /// Where sowing from `pit` leaves the seeds, and the last pit sown.
+    fn spread(&self, pit: usize) -> ([u8; 12], usize) {
+        let mut pits = self.pits;
+        let mut seeds = pits[pit];
+        pits[pit] = 0;
         let mut current = pit;
         while seeds > 0 {
             current = (current + 1) % 12;
-            // Skip the opponent's scoring: both players' pits are on the board.
-            // In Oware, we never skip any pits while sowing.
-            self.pits[current] += 1;
-            seeds -= 1;
-        }
-
-        // Capture: if last seed lands in opponent's pit with 2 or 3 seeds
-        if Self::pit_owner(current) != self.turn
-            && (self.pits[current] == 2 || self.pits[current] == 3)
-        {
-            let mut captured = self.pits[current];
-            self.pits[current] = 0;
-
-            // Try to capture opposite as well (if applicable)
-            let opp = Self::opposite_pit(current);
-            if self.pits[opp] == 2 || self.pits[opp] == 3 {
-                captured += self.pits[opp];
-                self.pits[opp] = 0;
+            // The pit that was emptied is passed over.
+            if current != pit {
+                pits[current] += 1;
+                seeds -= 1;
             }
-
-            self.score[self.turn] += captured as u32;
         }
+        (pits, current)
+    }
 
-        // Check game over: if one side is empty, capture remaining and end
-        let p0_empty: bool = self.pits[..6].iter().all(|&s| s == 0);
-        let p1_empty: bool = self.pits[6..12].iter().all(|&s| s == 0);
-        if p0_empty || p1_empty {
-            let p0_remaining: u32 = self.pits[..6].iter().map(|&s| s as u32).sum();
-            let p1_remaining: u32 = self.pits[6..12].iter().map(|&s| s as u32).sum();
-            self.score[0] += p0_remaining;
-            self.score[1] += p1_remaining;
-            for pit in 0..12 {
-                self.pits[pit] = 0;
+    fn side_is_empty(pits: &[u8; 12], player: usize) -> bool {
+        pits[player * 6..player * 6 + 6].iter().all(|&s| s == 0)
+    }
+
+    /// Play the move from `pit` under Oware Abapa rules. Returns the last pit
+    /// sown, or `None` if the move is not legal.
+    ///
+    /// If the last seed makes 2 or 3 in an opponent pit, that pit and the
+    /// unbroken run of such opponent pits before it are captured, unless that
+    /// would take every seed the opponent has. The game ends when a player has
+    /// more than 24 seeds, or the next player has no legal move, and then each
+    /// player takes the seeds on their own side. Endless repetition of
+    /// positions is not detected.
+    pub fn sow(&mut self, pit: usize) -> Option<usize> {
+        if !self.legal_moves().contains(&pit) {
+            return None;
+        }
+        let (mut pits, last) = self.spread(pit);
+        let me = self.turn;
+        let them = 1 - me;
+        let mut after = pits;
+        let mut captured = 0u32;
+        let mut at = last;
+        while Self::pit_owner(at) == them && (after[at] == 2 || after[at] == 3) {
+            captured += u32::from(after[at]);
+            after[at] = 0;
+            if at % 6 == 0 {
+                break;
+            }
+            at -= 1;
+        }
+        if captured > 0 && !Self::side_is_empty(&after, them) {
+            pits = after;
+            self.score[me] = self.score[me].saturating_add(captured);
+        }
+        self.pits = pits;
+        self.turn = them;
+        if self.score[me] > 24 || self.legal_moves().is_empty() {
+            for (i, seeds) in self.pits.iter_mut().enumerate() {
+                let owner = Self::pit_owner(i);
+                self.score[owner] = self.score[owner].saturating_add(u32::from(*seeds));
+                *seeds = 0;
             }
             self.game_over = true;
         }
-
-        // Switch turn
-        self.turn = 1 - self.turn;
-
-        Some(current)
+        Some(last)
     }
 
-    /// Get all legal moves for the current player.
+    /// The legal moves for the current player. If the opponent has no seeds,
+    /// only moves that give them some are legal.
     pub fn legal_moves(&self) -> Vec<usize> {
-        if self.game_over {
+        if self.game_over || self.turn > 1 || self.total_seeds() > 255 {
             return Vec::new();
         }
-        let range = if self.turn == 0 { 0..6 } else { 6..12 };
-        range.filter(|&p| self.pits[p] > 0).collect()
+        let them = 1 - self.turn;
+        let must_feed = Self::side_is_empty(&self.pits, them);
+        (self.turn * 6..self.turn * 6 + 6)
+            .filter(|&p| self.pits[p] > 0)
+            .filter(|&p| !must_feed || !Self::side_is_empty(&self.spread(p).0, them))
+            .collect()
     }
 
     /// Simulate a move and return the resulting board state.
@@ -1266,55 +1262,41 @@ impl OwareBoard {
 pub struct EthiopianMultiplication;
 
 impl EthiopianMultiplication {
-    /// Multiply two numbers using the Ethiopian peasant algorithm.
+    /// Multiply two numbers using the Ethiopian peasant algorithm. `None` if
+    /// the product does not fit.
     ///
     /// Algorithm:
     /// 1. Halve the first number repeatedly (ignoring remainders) until 0.
     /// 2. Double the second number the same number of times.
     /// 3. Sum the doubled values where the halved value is odd.
-    pub fn multiply(mut a: u64, mut b: u64) -> u64 {
-        let mut result = 0u64;
-        while a > 0 {
-            if a % 2 == 1 {
-                result += b;
-            }
-            a /= 2;
-            b *= 2;
-        }
-        result
+    pub fn multiply(a: u64, b: u64) -> Option<u64> {
+        Self::multiply_steps(a, b)?
+            .iter()
+            .filter(|step| step.2)
+            .try_fold(0u64, |sum, step| sum.checked_add(step.1))
     }
 
-    /// Return the intermediate steps of the algorithm.
-    pub fn multiply_steps(a: u64, b: u64) -> Vec<(u64, u64, bool)> {
+    /// The intermediate steps, `None` if a doubling does not fit.
+    pub fn multiply_steps(a: u64, b: u64) -> Option<Vec<(u64, u64, bool)>> {
         let mut halved = a;
         let mut doubled = b;
         let mut steps = Vec::new();
         while halved > 0 {
-            let odd = halved % 2 == 1;
-            steps.push((halved, doubled, odd));
+            steps.push((halved, doubled, halved % 2 == 1));
             halved /= 2;
-            doubled *= 2;
+            if halved > 0 {
+                doubled = doubled.checked_mul(2)?;
+            }
         }
-        steps
+        Some(steps)
     }
 
-    /// Check if the algorithm would produce an intermediate overflow.
+    /// True if the product does not fit in 64 bits.
     pub fn would_overflow(a: u64, b: u64) -> bool {
-        let mut halved = a;
-        let mut doubled = b;
-        while halved > 0 {
-            if halved % 2 == 1 {
-                if u64::MAX - doubled < b {
-                    // Simplified check; full check is more complex
-                }
-            }
-            halved /= 2;
-            doubled = doubled.saturating_mul(2);
-        }
         a.checked_mul(b).is_none()
     }
 
-    /// Multiply using 128-bit intermediate results (saturating).
+    /// The product, `None` if it does not fit.
     pub fn multiply_safe(a: u64, b: u64) -> Option<u64> {
         a.checked_mul(b)
     }
@@ -1333,86 +1315,70 @@ impl EthiopianMultiplication {
 pub struct FibonacciSequence;
 
 impl FibonacciSequence {
-    /// Compute the n-th Fibonacci number iteratively.
-    pub fn nth(n: usize) -> u64 {
-        if n == 0 {
-            return 0;
+    /// The n-th Fibonacci number, `None` above F(93), the last that fits.
+    pub fn nth(n: usize) -> Option<u64> {
+        if n > 93 {
+            return None;
         }
-        if n == 1 {
-            return 1;
+        let (mut a, mut b) = (0u128, 1u128);
+        for _ in 0..n {
+            (a, b) = (b, a + b);
         }
-        let (mut a, mut b) = (0u64, 1u64);
-        for _ in 2..=n {
-            let c = a + b;
-            a = b;
-            b = c;
-        }
-        b
+        u64::try_from(a).ok()
     }
 
-    /// Compute the n-th Fibonacci number using the Ethiopian doubling method.
-    /// This computes F(n) in O(log n) steps using the identities:
+    /// The same number by the doubling method, in O(log n) steps, using:
     ///   F(2k) = F(k) * (2*F(k+1) - F(k))
     ///   F(2k+1) = F(k+1)^2 + F(k)^2
-    pub fn nth_fast(n: usize) -> u64 {
-        if n == 0 {
-            return 0;
-        }
+    pub fn nth_fast(n: usize) -> Option<u64> {
         // Returns (F(n), F(n+1))
-        fn fib_pair(n: usize) -> (u64, u64) {
+        fn fib_pair(n: usize) -> (u128, u128) {
             if n == 0 {
                 return (0, 1);
             }
             let (a, b) = fib_pair(n / 2);
             let c = a * (2 * b - a);
             let d = a * a + b * b;
-            if n % 2 == 0 {
+            if n.is_multiple_of(2) {
                 (c, d)
             } else {
                 (d, c + d)
             }
         }
-        fib_pair(n).0
+        if n > 93 {
+            return None;
+        }
+        u64::try_from(fib_pair(n).0).ok()
     }
 
-    /// Generate the first n Fibonacci numbers.
-    pub fn first_n(n: usize) -> Vec<u64> {
-        let mut nums = Vec::with_capacity(n);
-        if n == 0 {
-            return nums;
+    /// The first n Fibonacci numbers, `None` if n is above 94.
+    pub fn first_n(n: usize) -> Option<Vec<u64>> {
+        if n > 94 {
+            return None;
         }
-        nums.push(0);
-        if n == 1 {
-            return nums;
-        }
-        nums.push(1);
-        let (mut a, mut b) = (0u64, 1u64);
-        for _ in 2..n {
-            let c = a + b;
-            nums.push(c);
-            a = b;
-            b = c;
-        }
-        nums
+        (0..n).map(Self::nth).collect()
     }
 
     /// Check if a number is a Fibonacci number.
     pub fn is_fibonacci(n: u64) -> bool {
-        let is_perfect_square = |x: u64| -> bool {
-            let r = (x as f64).sqrt() as u64;
-            r * r == x
-        };
-        is_perfect_square(5 * n * n + 4) || is_perfect_square(5 * n * n - 4)
+        let (mut a, mut b) = (0u128, 1u128);
+        while a < u128::from(n) {
+            (a, b) = (b, a + b);
+        }
+        a == u128::from(n)
     }
 
-    /// Compute the golden ratio approximation from F(n+1)/F(n).
+    /// F(n+1)/F(n), which approaches the golden ratio. 1 for n below 2.
     pub fn golden_ratio_approx(n: usize) -> f64 {
         if n < 2 {
             return 1.0;
         }
-        let a = Self::nth(n) as f64;
-        let b = Self::nth(n + 1) as f64;
-        b / a
+        // Past 80 the f64 result no longer changes.
+        let n = n.min(80);
+        match (Self::nth(n), Self::nth(n + 1)) {
+            (Some(a), Some(b)) => b as f64 / a as f64,
+            _ => f64::NAN,
+        }
     }
 }
 
@@ -1489,8 +1455,23 @@ impl GeometricConcept {
         self
     }
 
-    /// Generate x,y coordinates for the pattern.
-    pub fn generate_coordinates(&self) -> Vec<[f64; 2]> {
+    /// Generate x,y coordinates for the pattern. Rotation applies to the
+    /// spiral and interlace patterns only.
+    ///
+    /// `None` if the scale or rotation is not finite, or
+    /// `(10 * complexity^2 + 24 * complexity) * symmetry` is over one million.
+    pub fn generate_coordinates(&self) -> Option<Vec<[f64; 2]>> {
+        let c = self.complexity;
+        let bound = c
+            .checked_mul(10)
+            .and_then(|x| x.checked_add(24))
+            .and_then(|x| x.checked_mul(c))
+            .and_then(|x| x.checked_mul(self.symmetry.max(1)));
+        if !(self.scale.is_finite() && self.rotation.is_finite())
+            || !bound.is_some_and(|b| b <= 1_000_000)
+        {
+            return None;
+        }
         let mut points = Vec::new();
         match self.pattern {
             GeometricPattern::Mudcloth => {
@@ -1601,12 +1582,12 @@ impl GeometricConcept {
             }
         }
 
-        points
+        Some(points)
     }
 
     /// Count features (points) in the pattern.
-    pub fn feature_count(&self) -> usize {
-        self.generate_coordinates().len()
+    pub fn feature_count(&self) -> Option<usize> {
+        self.generate_coordinates().map(|p| p.len())
     }
 }
 
@@ -1741,7 +1722,7 @@ mod tests {
     fn test_adinkra_encode_decode() {
         let mut space = AdinkraSpace::new();
         let concept = [0.5, -0.3, 0.8, 0.1];
-        let glyph = space.encode(&concept, 4, None, 0);
+        let glyph = space.encode(&concept, 4, None, 0).unwrap();
 
         assert_ne!(0, glyph.hash);
         assert!(!glyph.symbols.is_empty());
@@ -1752,32 +1733,20 @@ mod tests {
     fn test_adinkra_decode_roundtrip() {
         let mut space = AdinkraSpace::new();
         let concept = [0.5, -0.3, 0.8, 0.1];
-        let glyph = space.encode(&concept, 4, None, 0);
+        let glyph = space.encode(&concept, 4, None, 0).unwrap();
 
         let decoded = space.decode(&glyph, 4);
         assert_eq!(4, decoded.len());
         for &v in &decoded {
-            assert!(v >= -1.0 - 1e-9 && v <= 1.0 + 1e-9);
+            assert!((-1.0 - 1e-9..=1.0 + 1e-9).contains(&v));
         }
-    }
-
-    #[test]
-    fn test_adinkra_cultural_recoverability() {
-        let mut space = AdinkraSpace::new();
-        let concept = [0.5, -0.3, 0.8, 0.1];
-        let context = [1.0, 1.0, 1.0, 1.0];
-        let glyph = space.encode(&concept, 4, Some(&context), 4);
-
-        let cr = space.cultural_recoverability(&glyph, &concept, Some(&context), 4);
-        assert!(cr > 0.0);
-        assert!(cr <= 1.0);
     }
 
     #[test]
     fn test_adinkra_shannon_compression() {
         let mut space = AdinkraSpace::new();
         let concept = [0.5, -0.3, 0.8, 0.1, 0.9, -0.7, 0.2, 0.4];
-        let glyph = space.encode(&concept, 8, None, 0);
+        let glyph = space.encode(&concept, 8, None, 0).unwrap();
 
         let ratio = space.shannon_compression(&glyph, 8 * 8);
         assert!(ratio > 0.0);
@@ -1790,8 +1759,8 @@ mod tests {
         let mut space2 = AdinkraSpace::new();
         let concept = [0.5, -0.3, 0.8, 0.1];
 
-        let g1 = space1.encode(&concept, 4, None, 0);
-        let g2 = space2.encode(&concept, 4, None, 0);
+        let g1 = space1.encode(&concept, 4, None, 0).unwrap();
+        let g2 = space2.encode(&concept, 4, None, 0).unwrap();
 
         assert_eq!(g1.hash, g2.hash);
         assert_eq!(g1.symbols.len(), g2.symbols.len());
@@ -1803,8 +1772,8 @@ mod tests {
         let c1 = [1.0, 0.0, 0.0, 0.0];
         let c2 = [0.0, 1.0, 0.0, 0.0];
 
-        let g1 = space.encode(&c1, 4, None, 0);
-        let g2 = space.encode(&c2, 4, None, 0);
+        let g1 = space.encode(&c1, 4, None, 0).unwrap();
+        let g2 = space.encode(&c2, 4, None, 0).unwrap();
 
         assert_ne!(g1.hash, g2.hash);
     }
@@ -1816,22 +1785,6 @@ mod tests {
         assert_eq!(AdinkraPrimitive::Circle, s.primitives[0]);
         assert!((s.params[0][0] - 0.5).abs() < 1e-9);
         assert!((s.params[0][1] - 1.0).abs() < 1e-9);
-    }
-
-    #[test]
-    fn test_adinkra_context_improves_recoverability() {
-        let mut space1 = AdinkraSpace::new();
-        let mut space2 = AdinkraSpace::new();
-        let concept = [0.5, -0.3, 0.8, 0.1];
-        let context = [2.0, 2.0, 2.0, 2.0];
-
-        let g_no_ctx = space1.encode(&concept, 4, None, 0);
-        let g_ctx = space2.encode(&concept, 4, Some(&context), 4);
-
-        let cr_no = space1.cultural_recoverability(&g_no_ctx, &concept, None, 4);
-        let cr_yes = space2.cultural_recoverability(&g_ctx, &concept, Some(&context), 4);
-
-        assert!(cr_yes >= cr_no);
     }
 
     // --- Palaver tests ---
@@ -1961,7 +1914,7 @@ mod tests {
     #[test]
     fn test_palaver_empty_session() {
         let sess = PalaverSession::new(&[1.0, 0.0], 2, 1e-6, 100);
-        assert!((sess.quality() - 1.0).abs() < 1e-9);
+        assert!(sess.quality().is_nan());
         assert_eq!(0, sess.h0_dimension(1.0));
     }
 
@@ -1984,7 +1937,7 @@ mod tests {
     #[test]
     fn test_ishango_tally_encode_decode() {
         let groups = IshangoBone::tally_encode(24);
-        assert_eq!(24, IshangoBone::tally_decode(&groups));
+        assert_eq!(Some(24), IshangoBone::tally_decode(&groups));
     }
 
     #[test]
@@ -2032,7 +1985,7 @@ mod tests {
         for n in &[0u64, 1, 19, 20, 100, 399, 400, 8000, 160000] {
             let digits = YorubaNumeration::to_base20(*n);
             let back = YorubaNumeration::from_base20(&digits);
-            assert_eq!(*n, back);
+            assert_eq!(Some(*n), back);
         }
     }
 
@@ -2040,24 +1993,16 @@ mod tests {
     fn test_yoruba_base20_add() {
         let a = YorubaNumeration::to_base20(37);
         let b = YorubaNumeration::to_base20(45);
-        let sum = YorubaNumeration::base20_add(&a, &b);
-        assert_eq!(82, YorubaNumeration::from_base20(&sum));
+        let sum = YorubaNumeration::base20_add(&a, &b).unwrap();
+        assert_eq!(Some(82), YorubaNumeration::from_base20(&sum));
     }
 
     #[test]
     fn test_yoruba_base20_mul() {
         let a = YorubaNumeration::to_base20(5);
         let b = YorubaNumeration::to_base20(6);
-        let prod = YorubaNumeration::base20_mul(&a, &b);
-        assert_eq!(30, YorubaNumeration::from_base20(&prod));
-    }
-
-    #[test]
-    fn test_yoruba_string() {
-        let s = YorubaNumeration::yoruba_string(1);
-        assert!(!s.is_empty());
-        let s0 = YorubaNumeration::yoruba_string(0);
-        assert_eq!("òdò", s0);
+        let prod = YorubaNumeration::base20_mul(&a, &b).unwrap();
+        assert_eq!(Some(30), YorubaNumeration::from_base20(&prod));
     }
 
     #[test]
@@ -2154,9 +2099,9 @@ mod tests {
 
     #[test]
     fn test_oware_opposite_pit() {
-        assert_eq!(11, OwareBoard::opposite_pit(0));
-        assert_eq!(0, OwareBoard::opposite_pit(11));
-        assert_eq!(5, OwareBoard::opposite_pit(6));
+        assert_eq!(Some(11), OwareBoard::opposite_pit(0));
+        assert_eq!(Some(0), OwareBoard::opposite_pit(11));
+        assert_eq!(Some(5), OwareBoard::opposite_pit(6));
     }
 
     #[test]
@@ -2173,35 +2118,36 @@ mod tests {
     fn test_oware_game_over() {
         let mut board = OwareBoard::new();
         // Empty player 0's side manually, set turn to player 1
-        for p in 0..6 {
+        for p in 0..12 {
             board.pits[p] = 0;
         }
         board.turn = 1;
         board.pits[6] = 1; // one seed on player 1's side
-        board.sow(6);
-        assert!(board.game_over);
+                           // It cannot reach player 0, who has no seeds, so it is not a move.
+        assert!(board.legal_moves().is_empty());
+        assert_eq!(board.sow(6), None);
     }
 
     // --- Ethiopian Multiplication tests ---
 
     #[test]
     fn test_ethiopian_multiplication_basic() {
-        assert_eq!(12, EthiopianMultiplication::multiply(3, 4));
-        assert_eq!(0, EthiopianMultiplication::multiply(0, 5));
-        assert_eq!(25, EthiopianMultiplication::multiply(5, 5));
-        assert_eq!(100, EthiopianMultiplication::multiply(10, 10));
+        assert_eq!(Some(12), EthiopianMultiplication::multiply(3, 4));
+        assert_eq!(Some(0), EthiopianMultiplication::multiply(0, 5));
+        assert_eq!(Some(25), EthiopianMultiplication::multiply(5, 5));
+        assert_eq!(Some(100), EthiopianMultiplication::multiply(10, 10));
     }
 
     #[test]
     fn test_ethiopian_multiplication_large() {
-        assert_eq!(1000, EthiopianMultiplication::multiply(125, 8));
-        assert_eq!(144, EthiopianMultiplication::multiply(12, 12));
-        assert_eq!(10000, EthiopianMultiplication::multiply(100, 100));
+        assert_eq!(Some(1000), EthiopianMultiplication::multiply(125, 8));
+        assert_eq!(Some(144), EthiopianMultiplication::multiply(12, 12));
+        assert_eq!(Some(10000), EthiopianMultiplication::multiply(100, 100));
     }
 
     #[test]
     fn test_ethiopian_multiplication_steps() {
-        let steps = EthiopianMultiplication::multiply_steps(7, 3);
+        let steps = EthiopianMultiplication::multiply_steps(7, 3).unwrap();
         // 7 -> 3 double 6 (odd) -> add 3
         // 3 -> 1 double 12 (odd) -> add 12
         // 1 -> 0 double 24 (odd) -> add 24
@@ -2242,14 +2188,14 @@ mod tests {
 
     #[test]
     fn test_fibonacci_basic() {
-        assert_eq!(0, FibonacciSequence::nth(0));
-        assert_eq!(1, FibonacciSequence::nth(1));
-        assert_eq!(1, FibonacciSequence::nth(2));
-        assert_eq!(2, FibonacciSequence::nth(3));
-        assert_eq!(3, FibonacciSequence::nth(4));
-        assert_eq!(5, FibonacciSequence::nth(5));
-        assert_eq!(8, FibonacciSequence::nth(6));
-        assert_eq!(13, FibonacciSequence::nth(7));
+        assert_eq!(Some(0), FibonacciSequence::nth(0));
+        assert_eq!(Some(1), FibonacciSequence::nth(1));
+        assert_eq!(Some(1), FibonacciSequence::nth(2));
+        assert_eq!(Some(2), FibonacciSequence::nth(3));
+        assert_eq!(Some(3), FibonacciSequence::nth(4));
+        assert_eq!(Some(5), FibonacciSequence::nth(5));
+        assert_eq!(Some(8), FibonacciSequence::nth(6));
+        assert_eq!(Some(13), FibonacciSequence::nth(7));
     }
 
     #[test]
@@ -2266,7 +2212,7 @@ mod tests {
 
     #[test]
     fn test_fibonacci_first_n() {
-        let nums = FibonacciSequence::first_n(10);
+        let nums = FibonacciSequence::first_n(10).unwrap();
         assert_eq!(10, nums.len());
         assert_eq!(vec![0, 1, 1, 2, 3, 5, 8, 13, 21, 34], nums);
     }
@@ -2292,7 +2238,7 @@ mod tests {
     #[test]
     fn test_fibonacci_nth_fast_large() {
         // F(40) = 102334155
-        assert_eq!(102334155, FibonacciSequence::nth_fast(40));
+        assert_eq!(Some(102334155), FibonacciSequence::nth_fast(40));
     }
 
     // --- Geometric Concept tests ---
@@ -2300,15 +2246,15 @@ mod tests {
     #[test]
     fn test_geometric_mudcloth() {
         let gc = GeometricConcept::new(GeometricPattern::Mudcloth);
-        let coords = gc.generate_coordinates();
+        let coords = gc.generate_coordinates().unwrap();
         assert!(!coords.is_empty());
-        assert_eq!(gc.feature_count(), coords.len());
+        assert_eq!(gc.feature_count().unwrap(), coords.len());
     }
 
     #[test]
     fn test_geometric_kente() {
         let gc = GeometricConcept::new(GeometricPattern::Kente).with_complexity(5);
-        let coords = gc.generate_coordinates();
+        let coords = gc.generate_coordinates().unwrap();
         assert!(!coords.is_empty());
     }
 
@@ -2317,21 +2263,21 @@ mod tests {
         let gc = GeometricConcept::new(GeometricPattern::Circular)
             .with_scale(2.0)
             .with_complexity(3);
-        let coords = gc.generate_coordinates();
+        let coords = gc.generate_coordinates().unwrap();
         assert!(!coords.is_empty());
     }
 
     #[test]
     fn test_geometric_spiral() {
         let gc = GeometricConcept::new(GeometricPattern::Spiral).with_rotation(1.57);
-        let coords = gc.generate_coordinates();
+        let coords = gc.generate_coordinates().unwrap();
         assert!(!coords.is_empty());
     }
 
     #[test]
     fn test_geometric_symmetry() {
         let gc = GeometricConcept::new(GeometricPattern::Circular).with_symmetry(4);
-        let coords = gc.generate_coordinates();
+        let coords = gc.generate_coordinates().unwrap();
         assert!(!coords.is_empty());
     }
 
@@ -2350,7 +2296,7 @@ mod tests {
         ] {
             let gc = GeometricConcept::new(*pattern).with_complexity(2);
             assert!(
-                !gc.generate_coordinates().is_empty(),
+                !gc.generate_coordinates().unwrap().is_empty(),
                 "{:?} should generate coordinates",
                 pattern
             );
@@ -2360,21 +2306,21 @@ mod tests {
     #[test]
     fn test_geometric_diamond_grid() {
         let gc = GeometricConcept::new(GeometricPattern::DiamondGrid);
-        let coords = gc.generate_coordinates();
+        let coords = gc.generate_coordinates().unwrap();
         assert!(!coords.is_empty());
     }
 
     #[test]
     fn test_geometric_chevron() {
         let gc = GeometricConcept::new(GeometricPattern::Chevron);
-        let coords = gc.generate_coordinates();
+        let coords = gc.generate_coordinates().unwrap();
         assert!(!coords.is_empty());
     }
 
     #[test]
     fn test_geometric_interlace() {
         let gc = GeometricConcept::new(GeometricPattern::Interlace).with_complexity(3);
-        let coords = gc.generate_coordinates();
+        let coords = gc.generate_coordinates().unwrap();
         assert!(!coords.is_empty());
     }
 }

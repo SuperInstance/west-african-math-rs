@@ -10,11 +10,17 @@ and ternary mathematics.
 
 ```toml
 [dependencies]
-west_african_math_rs = "0.1.0"
+west-african-math = "0.1.1"
 ```
 
 ```
-use west_african_math_rs::{};
+use west_african_math::{EthiopianMultiplication, YorubaNumeration};
+
+fn main() {
+    assert_eq!(EthiopianMultiplication::multiply(37, 41), 37 * 41);
+    let digits = YorubaNumeration::to_base20(2026);
+    assert_eq!(YorubaNumeration::from_base20(&digits), 2026);
+}
 ```
 
 ## Ecosystem
@@ -23,4 +29,10 @@ use west_african_math_rs::{};
 
 ## License
 
-MIT OR Apache-2.0
+MIT
+
+Run the proving-ground example (measured scale checks, deterministic inputs):
+
+```bash
+cargo run --release --example proving_ground
+```

@@ -1,11 +1,10 @@
 [package]
 name = "west-african-math"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 license = "MIT"
 description = "West African mathematical traditions as computation: griot memory, Adinkra glyphs, palaver consensus, Ishango tally, Yoruba base-20, Mande measurement, Oware, Ethiopian multiplication"
 repository = "https://github.com/SuperInstance/west-african-math-rs"
-homepage = "https://github.com/SuperInstance/west-african-math-rs"
 documentation = "https://docs.rs/west-african-math"
 readme = "README.md"
 keywords = ["mathematics", "base-20", "consensus", "mancala", "number-theory"]

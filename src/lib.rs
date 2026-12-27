@@ -651,33 +651,22 @@ impl PalaverSession {
 
     /// One step towards the centre. Returns false if nobody moved.
     fn step(&mut self) -> bool {
-        // Compute weighted centroid
         let d = self.topic_dim.min(WAM_MAX_DIM);
-        let mut centroid = [0.0f64; WAM_MAX_DIM];
-        let mut total_weight = 0.0;
-
-        for p in &self.participants {
-            let w = p.weight * (1.0 - p.stubbornness);
-            for j in 0..d {
-                centroid[j] += p.position[j] * w;
-            }
-            total_weight += w;
-        }
-
-        if total_weight <= 0.0 {
+        let Some(centroid) = self.weighted_mean(|p| p.weight * (1.0 - p.stubbornness)) else {
             return false;
-        }
-        for j in 0..d {
-            centroid[j] /= total_weight;
-        }
-
-        // Move participants toward centroid
+        };
         let mut moved = false;
         for p in &mut self.participants {
             let flexibility = 1.0 - p.stubbornness;
             for j in 0..d {
                 let delta = centroid[j] - p.position[j];
-                let next = p.position[j] + delta * flexibility * 0.5;
+                let half = flexibility * 0.5;
+                // The difference of two huge positions can overflow.
+                let next = if delta.is_finite() {
+                    p.position[j] + delta * half
+                } else {
+                    p.position[j] * (1.0 - half) + centroid[j] * half
+                };
                 moved |= next != p.position[j];
                 p.position[j] = next;
             }
@@ -704,27 +693,32 @@ impl PalaverSession {
     /// Empty if the total weight is zero.
     pub fn consensus(&self) -> Vec<f64> {
         let d = self.topic_dim.min(WAM_MAX_DIM);
-        let mut consensus_out = vec![0.0f64; d];
-        let mut total_w = 0.0;
-
-        for p in &self.participants {
-            for j in 0..d {
-                consensus_out[j] += p.position[j] * p.weight;
-            }
-            total_w += p.weight;
-        }
-
-        if total_w <= 0.0 {
-            return Vec::new();
-        }
-        for j in 0..d {
-            consensus_out[j] /= total_w;
-        }
-
-        consensus_out
+        self.weighted_mean(|p| p.weight)
+            .map_or_else(Vec::new, |mean| mean[..d].to_vec())
     }
 
-    /// Converge and return the consensus (convenience wrapper).
+    /// `None` if no weight is positive. Weights are divided by the largest
+    /// first, so that huge ones do not overflow to NaN.
+    fn weighted_mean(
+        &self,
+        weight: impl Fn(&PalaverParticipant) -> f64,
+    ) -> Option<[f64; WAM_MAX_DIM]> {
+        let d = self.topic_dim.min(WAM_MAX_DIM);
+        let top = self.participants.iter().map(&weight).fold(0.0, f64::max);
+        if top <= 0.0 {
+            return None;
+        }
+        let total: f64 = self.participants.iter().map(|p| weight(p) / top).sum();
+        let mut mean = [0.0f64; WAM_MAX_DIM];
+        for p in &self.participants {
+            let share = weight(p) / top / total;
+            for j in 0..d {
+                mean[j] += p.position[j] * share;
+            }
+        }
+        Some(mean)
+    }
+
     pub fn converge_with_consensus(&mut self) -> (bool, Vec<f64>) {
         let conv = self.converge();
         (conv, self.consensus())

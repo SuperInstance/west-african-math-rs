@@ -104,3 +104,23 @@ fn large_inputs_do_not_panic() {
     let huge = GeometricConcept::new(GeometricPattern::Kente).with_complexity(usize::MAX);
     assert!(huge.generate_coordinates().is_none());
 }
+
+#[test]
+fn huge_weights_and_positions_do_not_fake_agreement() {
+    use west_african_math::PalaverSession;
+    let mut s = PalaverSession::new(&[0.0], 1, 0.1, 100);
+    s.propose(&[0.0], 1, 1e308, 0.0);
+    s.propose(&[10.0], 1, 1e308, 0.0);
+    let (converged, consensus) = s.converge_with_consensus();
+    assert!(converged);
+    assert!((consensus[0] - 5.0).abs() < 0.1, "{consensus:?}");
+
+    let mut s = PalaverSession::new(&[0.0], 1, 0.1, 1000);
+    s.propose(&[1e308], 1, 2.0, 0.0);
+    s.propose(&[-1e308], 1, 2.0, 0.0);
+    let (converged, consensus) = s.converge_with_consensus();
+    let positions: Vec<f64> = s.participants.iter().map(|p| p.position[0]).collect();
+    assert!(positions.iter().all(|x| x.is_finite()), "{positions:?}");
+    assert!(consensus.iter().all(|x| x.is_finite()), "{consensus:?}");
+    assert_eq!(converged, (positions[0] - positions[1]).abs() <= 0.1);
+}

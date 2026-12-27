@@ -2,9 +2,14 @@
 name = "west-african-math"
 version = "0.2.0"
 edition = "2021"
-description = "Oware, base-20 digits, a story store, weighted-average consensus and other small models with West African themes"
 license = "MIT"
+description = "Oware, base-20 digits, a story store, weighted-average consensus and other small models with West African themes"
 repository = "https://github.com/SuperInstance/west-african-math-rs"
+homepage = "https://github.com/SuperInstance/west-african-math-rs"
+documentation = "https://docs.rs/west-african-math"
+readme = "README.md"
+keywords = ["mathematics", "base-20", "consensus", "mancala", "number-theory"]
+categories = ["mathematics", "science", "algorithms"]
 exclude = ["AGENT.md", "CLAUDE.md", "memory/", "target/"]
 
 [dependencies]

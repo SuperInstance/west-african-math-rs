@@ -20,11 +20,13 @@ west-african-math = "0.2"
 ```
 
 ```rust
-use west_african_math::{EthiopianMultiplication, OwareBoard};
+use west_african_math::{EthiopianMultiplication, OwareBoard, YorubaNumeration};
 
 let mut board = OwareBoard::new();
 assert_eq!(board.sow(2), Some(6));
-assert_eq!(EthiopianMultiplication::multiply(17, 34), Some(578));
+assert_eq!(EthiopianMultiplication::multiply(37, 41), Some(37 * 41));
+let digits = YorubaNumeration::to_base20(2026);
+assert_eq!(YorubaNumeration::from_base20(&digits), Some(2026));
 ```
 
 ## Ecosystem
@@ -34,3 +36,9 @@ assert_eq!(EthiopianMultiplication::multiply(17, 34), Some(578));
 ## License
 
 MIT
+
+Run the proving-ground example (measured scale checks, deterministic inputs):
+
+```bash
+cargo run --release --example proving_ground
+```

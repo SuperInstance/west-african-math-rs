@@ -10,3 +10,7 @@
 - Panics on large dimensions and numbers are fixed; many functions now return `Option`.
 - `cultural_recoverability` is removed: a glyph does not encode the vector.
 - Licence is MIT.
+
+## 0.1.3
+
+Textbook documentation release: README rewritten to textbook standard (mathematics, worked examples, API, complexity, limits) verified against the source; no code or API changes.

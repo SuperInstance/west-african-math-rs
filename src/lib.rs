@@ -18,7 +18,10 @@
 //! - `FibonacciSequence` — Ethiopian interpretation
 //! - `GeometricConcept` — generalized traditional geometric patterns
 
-#![allow(clippy::needless_range_loop)] // fixed-size vectors indexed by dimension
+#![forbid(unsafe_code)]
+// Index-based loops are intrinsic to the matrix/array kernels below;
+// iterator rewrites would obscure the index mathematics.
+#![allow(clippy::needless_range_loop)]
 
 // ============================================================================
 // Common constants
@@ -1588,6 +1591,13 @@ impl GeometricConcept {
 // ============================================================================
 // Tests
 // ============================================================================
+
+impl OwareBoard {
+    /// Lego stud: seed-count deviation from the conserved 48.
+    pub fn max_constraint_error(&self) -> f64 {
+        (self.total_seeds() as f64 - 48.0).abs()
+    }
+}
 
 #[cfg(test)]
 mod tests {

@@ -6,6 +6,9 @@ counts/checksums match bit-for-bit across devices; only rates move.
 Rates are single-run wall-clock on shared machines — indicative, not
 benchmarks. Invariants/counts are exact.
 
+These figures were measured with 0.1.1. The example has since been ported to
+the 0.2.0 interface.
+
 ## Jetson AGX Thor (ARM64)
 
 ```

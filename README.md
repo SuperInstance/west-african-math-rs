@@ -17,20 +17,55 @@ Sizes are fixed-capacity (for example `WAM_MAX_DIM = 16`,
 `WAM_MAX_STORIES = 1024`, `WAM_MAX_PARTICIPANTS = 64`), so inputs beyond the
 caps are truncated or rejected rather than scaled.
 
+## Corrections in the 0.2 line
+
+The 0.2.0 line changes eight behaviours; each is pinned by a test in
+`tests/repair.rs`:
+
+1. **Oware follows the Abapa rules.** Captures happen after the sowing is
+   finished, and only the pit the last seed landed in (plus the unbroken
+   run of such opponent pits behind it) is captured. Before, the capture
+   was taken while sowing and the pit opposite was taken as well, so the
+   game was not the game it claimed to be. `tests/repair.rs` compares 500
+   random games against a second, step-by-step implementation of the
+   rules.
+2. **`yoruba_string` is removed.** It gave 400 and 20 the same words. A
+   number that renders wrongly is worse than one that is not rendered.
+3. **`cultural_recoverability` is removed.** It scored a glyph with a
+   formula that implied the vector could be recovered from the glyph. It
+   cannot: a glyph is made from a hash of the vector, not from the vector.
+4. **Stubborn participants who disagree are not consensus.** `converge()`
+   returns `false` when the participants do not agree, instead of
+   reporting a convergence it did not reach. The new
+   `converge_with_consensus()` returns the flag and the consensus
+   together, so the two cannot be confused.
+5. **Huge weights and positions cannot fake agreement.** A weight or
+   position that is not finite, or is so large that the arithmetic
+   overflows to NaN, is refused instead of being read as agreement.
+6. **A story cannot be its own ancestor.** `tell` refuses a parent id
+   that is not a stored story, and a lineage walk stops at the story
+   count, so a cycle cannot loop until memory runs out.
+7. **Large dimensions and numbers do not panic.** Many functions now
+   return `Option`: `from_base20`, `multiply`, `multiply_steps`,
+   `AdinkraSpace::encode` and the Oware move helpers answer `None`
+   instead of panicking or wrapping.
+8. **The licence is MIT**, and the README claims about other crates and
+   about speed are gone.
+
 ## Install
 
 ```toml
 [dependencies]
-west-african-math = "0.1"
+west-african-math = "0.2.0"
 ```
 
 ```rust
 use west_african_math::{EthiopianMultiplication, YorubaNumeration};
 
 fn main() {
-    assert_eq!(EthiopianMultiplication::multiply(37, 41), 37 * 41);
+    assert_eq!(EthiopianMultiplication::multiply(37, 41), Some(37 * 41));
     let digits = YorubaNumeration::to_base20(2026);
-    assert_eq!(YorubaNumeration::from_base20(&digits), 2026);
+    assert_eq!(YorubaNumeration::from_base20(&digits), Some(2026));
 }
 ```
 
@@ -63,22 +98,18 @@ a    b     a odd?  keep b?
 total = 41 + 164 + 1312 = 1517 = 37 * 41
 ```
 
-`multiply_steps` returns the table; `multiply_safe` returns `None` instead
-of overflowing `u64` (plain `multiply` wraps in release arithmetic, like
-ordinary `*`). Cost is `O(log a)` additions.
+`multiply_steps` returns the table, or `None` if a doubling does not fit
+in 64 bits; `multiply` returns the product, or `None` if it does not fit;
+`multiply_safe` is the checked product. Cost is `O(log a)` additions.
 
 ### Yoruba base-20 numeration
 
 A vigesimal (base-20) positional system: digits `0..19`, place values
 `1, 20, 400, 8000, ...`. `to_base20`/`from_base20` convert to and from
-least-significant-first digit vectors; `base20_add` adds digit-wise with
+least-significant-first digit vectors; `from_base20` returns `None` for
+digits that are not in `0..19`; `base20_add` adds digit-wise with
 carry (a column sum of 20 carries 1, exactly as 10 does in decimal);
 `base20_mul` converts through `u64`, so it inherits `u64` overflow.
-`yoruba_string` renders a name from a built-in digit/place table — a
-simplified additive rendering, not a full account of Yoruba numeral
-formation, which famously uses subtraction for numbers like 15–19
-("five from twenty"); the digit names for those values encode that
-structure, but the composition logic here is additive place-value only.
 
 ### Ishango tally marks
 
@@ -105,16 +136,17 @@ illustrations, not metrology.
 
 Twelve pits in a ring, four seeds each, two players owning six pits each.
 `sow(pit)` picks up the seeds in one of the current player's pits and drops
-them one per pit proceeding around the ring; if the last seed lands in an
-opponent pit bringing it to exactly 2 or 3, those seeds are captured (and,
-in this implementation, the opposite pit too if it also holds 2 or 3).
-When either side empties, remaining seeds are scored to their side's owner
-and the game ends; `winner` compares scores. This is a simplified rule set,
-not standard Abapa/Oware tournament rules: there is no backward capture
-chain, no grand-slam rule, no obligation to feed an opponent whose side is
-empty, and no skipping of the starting pit on a full lap. Pit counts are
-`u8`, so custom boards via `from_pits` with extreme counts can overflow on
-sowing.
+them one per pit proceeding around the ring, passing over the pit it was
+sown from. If the last seed lands in an opponent pit holding exactly 2 or 3
+seeds, that pit and the unbroken run of such opponent pits behind it are
+captured — unless the capture would take every seed the opponent has. When
+either side empties, or a player passes 24 seeds, the remaining seeds are
+scored to their owner's side and the game ends; `winner` compares scores.
+`legal_moves` only offers the current player moves that do not leave the
+opponent without a move. This is still a simplified rule set: there is no
+grand-slam rule and endless repetition of positions is not detected. Pit
+counts are `u8`, so custom boards via `from_pits` with extreme counts can
+overflow on sowing.
 
 ### Fibonacci and geometric patterns
 
@@ -139,25 +171,31 @@ Stories are points in `R^d` (`d ≤ 16`) with a timestamp, teller, parent
 pointer (lineage), and a weight that decays exponentially,
 `w = exp(-decay_rate * age)`. `recall(query, dim, k)` is k-nearest-neighbour
 search by Euclidean distance among stories whose weight is at least 0.01 —
-faded stories stop being recalled. `praise_names(threshold)` greedily
+faded stories stop being recalled; a query that is not finite, or shorter
+than `dim`, recalls nothing. `tell` stores a story and returns its id, or
+0 when it was not stored: the memory is full, the embedding is shorter than
+`dim` or not finite, the time is not finite, the decay rate is negative or
+not finite, or the parent id does not name a stored story — a story can
+therefore never be its own ancestor. `praise_names(threshold)` greedily
 clusters stories within a distance threshold and returns one representative
 per cluster. `persistence()` computes the 0-dimensional persistence of the
 active stories: sort all pairwise distances, union components in that
 order (single-linkage clustering / Kruskal), and record each component's
 death distance — the scale at which it merges into another. All births are
 0 and one component lives forever (`death = ∞`), which is exactly the H0
-barcode of a point cloud. Capacity is 1024 stories; `tell` returns 0 when
-full.
+barcode of a point cloud. Capacity is 1024 stories.
 
 ### Adinkra glyphs: lossy symbolic encoding
 
 `AdinkraSpace::encode` maps a concept vector to a glyph of up to 8 symbols
 drawn from geometric primitives (circle, line, spiral, ...), optionally
-weighted by a context vector; `decode` maps back approximately.
-`cultural_recoverability` and `shannon_compression` score the encoding
-with heuristic formulas (a context-weight boost; a byte-size ratio). This
-is a toy lossy codec with symbolic decoration — it does not encode, decode,
-or interpret actual Adinkra symbols or their proverb meanings.
+weighted by a context vector; it returns `None` when the concept is not
+finite, is shorter than `dim`, or the space is full. `decode` maps back
+approximately. `shannon_compression` scores the glyph size against the
+original size. This is a toy lossy codec with symbolic decoration — it does
+not encode, decode, or interpret actual Adinkra symbols or their proverb
+meanings. A glyph is made from a hash of the vector: the vector cannot be
+recovered from it, and the crate makes no claim that it can.
 
 ### Palaver session: consensus as centroid dynamics
 
@@ -174,18 +212,20 @@ opinions: 1 means one connected conversation, more means factions.
 Stubbornness 1 participants never move, so a session with two immovable,
 disagreeing participants does not converge, and `converge()` returns
 `false` after `max_iterations` rather than pretending otherwise.
+A weight or position that is not finite, or that overflows the arithmetic
+to NaN, is refused by `propose`, and cannot be read as agreement.
 
 ## API summary
 
 | Type | Operations |
 |---|---|
 | `GriotMemory` | `new(vr_epsilon)`, `tell`, `tell_derived`, `recall`, `decay`, `genealogy`, `praise_names`, `persistence` |
-| `AdinkraSpace` | `encode`, `decode`, `cultural_recoverability`, `shannon_compression`, `symbol_from_primitive` |
-| `PalaverSession` | `new(topic, dim, tol, max_iter)`, `propose`, `deliberate`, `converge`, `consensus`, `coalition`, `quality`, `h0_dimension` |
+| `AdinkraSpace` | `encode`, `decode`, `shannon_compression`, `symbol_from_primitive` |
+| `PalaverSession` | `new(topic, dim, tol, max_iter)`, `propose`, `deliberate`, `converge`, `converge_with_consensus`, `consensus`, `coalition`, `quality`, `h0_dimension` |
 | `IshangoBone` | `tally_encode`, `tally_decode`, `tally_count`, `prime_factorize`, `is_prime` |
-| `YorubaNumeration` | `to_base20`, `from_base20`, `yoruba_string`, `base20_add`, `base20_mul` |
+| `YorubaNumeration` | `to_base20`, `from_base20`, `base20_add`, `base20_mul` |
 | `MandeMeasurement` | `kusu/jan ↔ meters`, `kille/sere ↔ liters`, `gandal/seme ↔ kg` |
-| `OwareBoard` | `new`, `from_pits`, `sow`, `legal_moves`, `simulate_move`, `total_seeds`, `winner` |
+| `OwareBoard` | `new`, `from_pits`, `pit_owner`, `opposite_pit`, `is_own_pit`, `sow`, `legal_moves`, `simulate_move`, `total_seeds`, `winner` |
 | `EthiopianMultiplication` | `multiply`, `multiply_steps`, `would_overflow`, `multiply_safe` |
 | `FibonacciSequence` | `nth`, `nth_fast`, `first_n`, `is_fibonacci`, `golden_ratio_approx` |
 | `GeometricConcept` | `new(pattern)`, `with_scale/rotation/complexity/symmetry`, `generate_coordinates`, `feature_count` |

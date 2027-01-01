@@ -12,8 +12,8 @@ fn main() {
     for a in 0..2000u64 {
         for b in [0u64, 1, 7, 37, 255, 1023, 4095, 65535] {
             let got = EthiopianMultiplication::multiply(a, b);
-            assert_eq!(got, a * b);
-            checksum = checksum.wrapping_add(got);
+            assert_eq!(got, Some(a * b));
+            checksum = checksum.wrapping_add(a * b);
             checked += 1;
         }
     }
@@ -28,7 +28,7 @@ fn main() {
     let mut bad = 0u64;
     for n in 0..1_000_000u64 {
         let d = YorubaNumeration::to_base20(n);
-        if YorubaNumeration::from_base20(&d) != n {
+        if YorubaNumeration::from_base20(&d) != Some(n) {
             bad += 1;
         }
     }
@@ -41,7 +41,7 @@ fn main() {
     // Ishango tally round-trip + primality sieve cross-check.
     let mut tally_bad = 0u64;
     for n in 0..100_000u64 {
-        if IshangoBone::tally_decode(&IshangoBone::tally_encode(n)) != n {
+        if IshangoBone::tally_decode(&IshangoBone::tally_encode(n)) != Some(n) {
             tally_bad += 1;
         }
     }
